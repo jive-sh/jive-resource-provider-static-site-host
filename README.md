@@ -21,6 +21,9 @@ A site belongs to its repository, so its id is `<owner>/<name>`. `publish` takes
 at `archiveUrl`, and the connector writes it to the host, so a job never holds a credential that writes to the host.
 `publication` says whether a published revision is being served yet.
 
+To publish a site, a workflow declares a named `site` with `publish` permission. Its organization binds that name
+to a site on its own static site host connector.
+
 The definition is in `src/internal/public/static-site-host.ts`.
 
 ## Implementing it
