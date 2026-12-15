@@ -5,6 +5,13 @@ const ownerId = segmentedId({ parts: [{ name: "owner", allowed: /^[A-Za-z0-9](?:
 const siteId = segmentedId({ parts: [{ name: "owner", allowed: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/ }, { name: "name", allowed: /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/ }], ignoresCase: true, reach: "owner" });
 
 const missing = v.object({ status: v.literal("missing") });
+const site = v.object({
+  id: v.string(),
+  url: v.string(),
+  domain: v.union(v.string(), v.null()),
+  /** What publishing put there last. */
+  revision: v.union(v.string(), v.null()),
+});
 
 /**
  * A static site host: the sites it serves. The connector writes the files a deploy job built, so a job never holds a
@@ -22,7 +29,7 @@ export const staticSiteHost = defineProvider({
         /** The site's own domain, e.g. "docs.example.org"; absent for the host's own address. */
         domain: v.optional(v.string()),
       }),
-      resource: v.object({ id: v.string(), url: v.string(), domain: v.union(v.string(), v.null()), /** What publishing put there last. */ revision: v.union(v.string(), v.null()) }),
+      resource: site,
       changes: v.object({ domain: v.optional(v.union(v.string(), v.null())) }),
       parent: v.object({ owner: v.string() }),
       id: siteId,
@@ -32,6 +39,13 @@ export const staticSiteHost = defineProvider({
       permissions: ["publish", "administer"],
       requires: { create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" },
       operations: {
+        /** Ensures the bound site exists without publishing or changing an existing site. */
+        provision: {
+          args: {},
+          returns: v.object({ status: v.literal("ready"), resource: site }),
+          requires: "administer",
+          idempotent: true,
+        },
         /** Publishes the built site in the gzipped tar at `archiveUrl`, its root the site's root. */
         publish: {
           args: { archiveUrl: v.string(), message: v.string() },

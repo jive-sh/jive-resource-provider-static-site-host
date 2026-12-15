@@ -15,11 +15,15 @@ This package is a library with no sign-in and no CLI. Signing in, the gate that 
 
 | Type | Label | Module | Is | Permissions |
 | --- | --- | --- | --- | --- |
-| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `publish` (get, `publish`, `publication`), `administer` (create, list, update, remove) |
+| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `publish` (get, `publish`, `publication`), `administer` (create, `provision`, list, update, remove) |
 
 A site belongs to its repository, so its id is `<owner>/<name>`. `publish` takes the gzipped tar a deploy job built,
 at `archiveUrl`, and the connector writes it to the host, so a job never holds a credential that writes to the host.
 `publication` says whether a published revision is being served yet.
+
+`provision` takes no arguments beyond the bound site ID and the connector's caller and connection.
+It returns `{ status: "ready", resource }` when the site exists. Repeating the call preserves the site's
+settings and content. Provisioning never publishes files or selects a branch to serve.
 
 To publish a site, a workflow declares a named `site` with `publish` permission. Its organization binds that name
 to a site on its own static site host connector.
