@@ -1,45 +1,187 @@
 import { describe, expect, test } from "bun:test";
-import { Result, Schema } from "effect";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import { v, type Infer } from "convex/values";
+import { Array as Arr, Option, Result, Schema } from "effect";
 import {
+  caller,
+  ensuredOf,
   extractResourceProviderManifest,
+  isSafeId,
   ResourceProviderManifestSchema,
+  serializePropertyValidators,
+  serializeSetup,
+  serializeValidator,
+  setupArgValidators,
   validateResourceProvider,
+  type ResourceRefOf,
 } from "jive-abstract-resource-provider";
 import * as providerModule from "../../index";
-import { staticSiteHost } from "./static-site-host";
+import { staticSiteHost, type StaticSiteHostComponentApi } from "./static-site-host";
 
-const { id, createdIn, listedIn, idAfter } = staticSiteHost.resourceTypes.site;
+const { site } = staticSiteHost.resourceTypes;
+const { id, createdIn, listedIn, idAfterChanges } = site;
+
+type SiteSetupFn = StaticSiteHostComponentApi["sites"]["setup"];
+type SiteSetupArgs = FunctionArgs<SiteSetupFn>;
+type SiteSetupReturn = FunctionReturnType<SiteSetupFn>;
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+type IsAssignable<From, To> = [From] extends [To] ? true : false;
+type Assert<T extends true> = T;
+
+const expectedDomainArg = v.optional(v.union(v.string(), v.null()));
+const expectedSetupReturn = ensuredOf(site.resource);
+
+type SiteSetupTypeChecks = [
+  Assert<Equal<keyof SiteSetupArgs, "connection" | "caller" | "id" | "repository" | "domain">>,
+  Assert<Equal<SiteSetupArgs["connection"], string>>,
+  Assert<Equal<SiteSetupArgs["caller"], Infer<typeof caller>>>,
+  Assert<Equal<SiteSetupArgs["id"], string>>,
+  Assert<Equal<SiteSetupArgs["repository"], ResourceRefOf<"git-host", "repository">>>,
+  Assert<Equal<IsAssignable<Record<string, never>, Pick<SiteSetupArgs, "repository">>, false>>,
+  Assert<Equal<IsAssignable<Record<string, never>, Pick<SiteSetupArgs, "domain">>, true>>,
+  Assert<Equal<SiteSetupArgs["domain"], Infer<typeof expectedDomainArg>>>,
+  Assert<
+    Equal<IsAssignable<{ readonly provider: "package-registry"; readonly resourceType: "repository"; readonly id: string }, SiteSetupArgs["repository"]>, false>
+  >,
+  Assert<
+    Equal<IsAssignable<{ readonly provider: "git-host"; readonly resourceType: "organization"; readonly id: string }, SiteSetupArgs["repository"]>, false>
+  >,
+  Assert<Equal<IsAssignable<number, SiteSetupArgs["domain"]>, false>>,
+  Assert<Equal<SiteSetupReturn, Infer<typeof expectedSetupReturn>>>,
+  Assert<Equal<SiteSetupReturn["status"], "ready" | "inProgress" | "personNeeded" | "passkeyApproval" | "refused">>,
+  Assert<Equal<Extract<SiteSetupReturn, { readonly status: "ready" }>["resource"], Infer<typeof site.resource>>>,
+];
 
 describe("static-site-host site resource", () => {
   test("parses case-insensitive owner/name ids and round-trips through createdIn and listedIn", () => {
-    const parsed = id.parse("Acme/Docs.Site");
-    expect(parsed).toEqual({ id: "acme/docs.site", reach: "acme", parts: { owner: "Acme", name: "Docs.Site" } });
+    const expected = { id: "acme/docs.site", reach: "acme", parts: { owner: "Acme", name: "Docs.Site" } };
+    const maybeParsed = id.parseId("Acme/Docs.Site");
+    expect(maybeParsed).toEqual(Option.some(expected));
+    expect(id.fromParts(expected.parts)).toEqual(Option.some(expected));
+    expect(Option.isSome(maybeParsed) && isSafeId(maybeParsed.value)).toBe(true);
 
-    const created = createdIn.read({ repository: { owner: "Acme", name: "docs" } });
-    expect(created).toEqual({ id: "acme/docs", reach: "acme", parts: { owner: "Acme", name: "docs" } });
-    expect(createdIn.write({ repository: { owner: "x", name: "y" }, domain: "docs.example.org" }, created!)).toEqual({
-      repository: { owner: "Acme", name: "docs" },
-      domain: "docs.example.org",
-    });
+    const maybeCreated = createdIn.readId({ repository: { owner: "Acme", name: "docs" } });
+    expect(maybeCreated).toEqual(Option.some({ id: "acme/docs", reach: "acme", parts: { owner: "Acme", name: "docs" } }));
+    expect(Option.map(maybeCreated, (created) => createdIn.write({ repository: { owner: "x", name: "y" }, domain: "docs.example.org" }, created))).toEqual(
+      Option.some({
+        repository: { owner: "Acme", name: "docs" },
+        domain: "docs.example.org",
+      }),
+    );
 
-    const parent = listedIn.read({ owner: "Acme" });
-    expect(parent).toMatchObject({ id: "acme", reach: "acme" });
-    expect(listedIn.write({ owner: "ignored" }, parent as Exclude<typeof parent, null | "everything">)).toEqual({
-      owner: "Acme",
-    });
-    expect(idAfter(parsed!, { domain: "docs.example.org" })).toBe("unchanged");
+    expect(listedIn).not.toBe("everything");
+    if (listedIn !== "everything") {
+      const maybeParent = listedIn.readId({ owner: "Acme" });
+      expect(maybeParent).toEqual(Option.some({ id: "acme", reach: "acme", parts: { owner: "Acme" } }));
+      expect(Option.map(maybeParent, (parent) => listedIn.write({ owner: "ignored" }, parent))).toEqual(Option.some({ owner: "Acme" }));
+      expect(listedIn.readId({ owner: "acme/docs" })).toEqual(Option.none());
+    }
+
+    expect(Option.map(maybeParsed, (parsed) => idAfterChanges(parsed, { domain: "docs.example.org" }))).toEqual(Option.some("unchanged"));
+    expect(createdIn.readId({ repository: { owner: "acme", name: ".." } })).toEqual(Option.none());
   });
 
-  test("rejects unsafe or malformed ids", () => {
-    for (const raw of ["", "acme", "acme/..", "acme/.", "-acme/docs", "acme/*", "acme/a/b"]) {
-      expect(id.parse(raw)).toBeNull();
-    }
+  test.each([
+    { raw: "" },
+    { raw: "acme" },
+    { raw: "acme/.." },
+    { raw: "acme/." },
+    { raw: "-acme/docs" },
+    { raw: "acme/*" },
+    { raw: "acme/a/b" },
+    { raw: "acme/a?b" },
+    { raw: "acme/a#b" },
+    { raw: "acme/a b" },
+  ])("rejects unsafe or malformed id $raw", ({ raw }) => {
+    expect(id.parseId(raw)).toEqual(Option.none());
   });
 });
 
-test("extractResourceProviderManifest and validateResourceProvider accept staticSiteHost", () => {
+describe("static-site-host site.setup", () => {
+  test("declares cross-resource setup contract, arg validators, and serialization", () => {
+    expect(Option.isSome(site.setup)).toBe(true);
+    if (Option.isNone(site.setup)) return;
+    const setup = site.setup.value;
+
+    expect(setup.requires).toBe("administer");
+    expect(setup.authorizeOn).toBe("resource");
+    expect(setup.resourceArguments).toEqual([{ argument: "repository", provider: "git-host", resourceType: "repository", optional: false }]);
+
+    const serializedArgs = serializePropertyValidators(setupArgValidators(setup), "site.setup.args");
+    expect(Result.isSuccess(serializedArgs)).toBe(true);
+    if (Result.isFailure(serializedArgs)) return;
+    expect(serializedArgs.success).toEqual({
+      repository: {
+        optional: false,
+        fieldType: {
+          type: "object",
+          value: {
+            provider: { optional: false, fieldType: { type: "literal", value: "git-host" } },
+            resourceType: { optional: false, fieldType: { type: "literal", value: "repository" } },
+            id: { optional: false, fieldType: { type: "string" } },
+            system: { optional: true, fieldType: { type: "string" } },
+            parts: {
+              optional: true,
+              fieldType: {
+                type: "record",
+                keys: { type: "string" },
+                values: { optional: false, fieldType: { type: "string" } },
+              },
+            },
+          },
+        },
+      },
+      domain: {
+        optional: true,
+        fieldType: {
+          type: "union",
+          value: [{ type: "string" }, { type: "null" }],
+        },
+      },
+    });
+
+    const serialized = serializeSetup(setup, "site.setup");
+    expect(Result.isSuccess(serialized)).toBe(true);
+    if (Result.isFailure(serialized)) return;
+    expect(serialized.success.requires).toBe("administer");
+    expect(serialized.success.authorizeAt).toEqual(Option.none());
+    expect(serialized.success.resourceArguments).toEqual([{ argument: "repository", provider: "git-host", resourceType: "repository", optional: false }]);
+    expect(serializePropertyValidators({ domain: expectedDomainArg }, "site.setup.args")).toEqual(Result.succeed({ ...serialized.success.args }));
+    expect(serializeValidator(expectedSetupReturn, "site.setup.returns")).toEqual(Result.succeed(serialized.success.returns));
+  });
+
+  test("types StaticSiteHostComponentApi['sites']['setup'] args and return union", () => {
+    const typeChecks: SiteSetupTypeChecks = [true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+    const minimalArgs: SiteSetupArgs = {
+      connection: "conn_1",
+      caller: { holder: "deploy:acme/docs", organization: "acme" },
+      id: "acme/docs",
+      repository: { provider: "git-host", resourceType: "repository", id: "acme/docs" },
+    };
+    const withDomainArgs: SiteSetupArgs = {
+      ...minimalArgs,
+      repository: {
+        provider: "git-host",
+        resourceType: "repository",
+        id: "acme/docs",
+        system: "host-a",
+        parts: { owner: "acme", name: "docs" },
+      },
+      domain: "docs.example.org",
+    };
+    const refusedResult: SiteSetupReturn = { status: "refused", reason: "missing grant" };
+
+    expect(typeChecks.every(Boolean)).toBe(true);
+    expect([minimalArgs.id, refusedResult.status]).toEqual(["acme/docs", "refused"]);
+    expect(Option.fromNullishOr(withDomainArgs.domain)).toEqual(Option.some("docs.example.org"));
+  });
+});
+
+test("extractResourceProviderManifest, validateResourceProvider, and manifest schema round-trip accept staticSiteHost", () => {
   const extracted = extractResourceProviderManifest({
     packageName: "jive-resource-provider-static-site-host",
+    maybeConfiguredKind: Option.none(),
     entry: providerModule,
   });
   expect(Result.isSuccess(extracted)).toBe(true);
@@ -48,18 +190,47 @@ test("extractResourceProviderManifest and validateResourceProvider accept static
   expect(extracted.success.kind).toBe("static-site-host");
   expect(extracted.success.exportName).toBe("staticSiteHost");
   expect(extracted.success.resourceTypes.map((rt) => rt.name)).toEqual(["site"]);
-  expect(extracted.success.resourceTypes[0]?.module).toBe("sites");
-  expect(extracted.success.resourceTypes[0]?.idParts).toEqual(["owner", "name"]);
-  expect(extracted.success.resourceTypes[0]?.permissions).toEqual(["publish", "administer"]);
-  expect(extracted.success.resourceTypes[0]?.operations.map((op) => op.name)).toEqual(["publish", "publication"]);
-  expect(() =>
-    Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(extracted.success),
-  ).not.toThrow();
+  const maybeSiteManifest = Arr.head(extracted.success.resourceTypes);
+  expect(Option.isSome(maybeSiteManifest)).toBe(true);
+  if (Option.isNone(maybeSiteManifest)) return;
+  const siteManifest = maybeSiteManifest.value;
+
+  expect(siteManifest.module).toBe("sites");
+  expect(siteManifest.idParts).toEqual(Option.some(["owner", "name"]));
+  expect(siteManifest.permissions).toEqual(["publish", "administer"]);
+  expect(siteManifest.operations.map((op) => op.name)).toEqual(["publish", "publication"]);
+  expect(Option.isSome(siteManifest.setup)).toBe(true);
+  if (Option.isSome(site.setup)) {
+    const expectedSetup = serializeSetup(site.setup.value, "site.setup");
+    expect(Result.isSuccess(expectedSetup)).toBe(true);
+    if (Result.isSuccess(expectedSetup)) {
+      expect(siteManifest.setup).toEqual(Option.some(expectedSetup.success));
+    }
+  }
+
+  const encoded = Schema.encodeSync(ResourceProviderManifestSchema)(extracted.success);
+  const maybeEncodedSite = Arr.head(encoded.resourceTypes);
+  expect(Option.isSome(maybeEncodedSite)).toBe(true);
+  if (Option.isNone(maybeEncodedSite)) return;
+  const encodedSite = maybeEncodedSite.value;
+
+  expect(Option.fromUndefinedOr(encodedSite.idParts)).toEqual(Option.some(["owner", "name"]));
+  const maybeEncodedSetup = Option.fromUndefinedOr(encodedSite.setup);
+  expect(Option.isSome(maybeEncodedSetup)).toBe(true);
+  if (Option.isSome(maybeEncodedSetup)) {
+    expect(maybeEncodedSetup.value.requires).toBe("administer");
+    expect(Option.fromUndefinedOr(maybeEncodedSetup.value.authorizeAt)).toEqual(Option.none());
+    expect(maybeEncodedSetup.value.resourceArguments).toEqual([{ argument: "repository", provider: "git-host", resourceType: "repository", optional: false }]);
+  }
+
+  const decoded = Schema.decodeUnknownSync(ResourceProviderManifestSchema, { onExcessProperty: "error" })(encoded);
+  expect(decoded).toEqual(extracted.success);
 
   const validated = validateResourceProvider({
     provider: staticSiteHost,
     exportName: "staticSiteHost",
     packageName: "jive-resource-provider-static-site-host",
+    maybeConfiguredKind: Option.none(),
   });
   expect(Result.isSuccess(validated)).toBe(true);
 });
