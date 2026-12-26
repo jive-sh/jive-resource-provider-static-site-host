@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { defineProvider, defineResourceType, segmentedId, type ProviderComponentApi } from "jive-abstract-connector";
+import { defineResourceProvider, defineResourceType, segmentedId, type ProviderComponentApi } from "jive-abstract-resource-provider";
 
 const ownerId = segmentedId({ parts: [{ name: "owner", allowed: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/ }], ignoresCase: true, reach: "owner" });
 const siteId = segmentedId({ parts: [{ name: "owner", allowed: /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/ }, { name: "name", allowed: /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/ }], ignoresCase: true, reach: "owner" });
@@ -10,7 +10,7 @@ const missing = v.object({ status: v.literal("missing") });
  * A static site host: the sites it serves. The connector writes the files a deploy job built, so a job never holds a
  * credential that writes to the host. A site is its repository's, so its id is "owner/name".
  */
-export const staticSiteHost = defineProvider({
+export const staticSiteHost = defineResourceProvider({
   kind: "static-site-host",
   resourceTypes: {
     site: defineResourceType({
