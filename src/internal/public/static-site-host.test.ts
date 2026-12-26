@@ -13,6 +13,7 @@ import {
   serializeValidator,
   setupArgValidators,
   validateResourceProvider,
+  type OperationDefinition,
   type ResourceRefOf,
 } from "jive-abstract-resource-provider";
 import * as providerModule from "../../index";
@@ -233,4 +234,40 @@ test("extractResourceProviderManifest, validateResourceProvider, and manifest sc
     maybeConfiguredKind: Option.none(),
   });
   expect(Result.isSuccess(validated)).toBe(true);
+});
+
+describe("what a grant on a site is checked against", () => {
+  const docs = { id: "acme/docs", reach: "acme", parts: { owner: "Acme", name: "docs" } };
+
+  test("a repository no site can belong to is refused", () => {
+    for (const repository of [
+      { owner: "*", name: "docs" },
+      { owner: "-acme", name: "docs" },
+      { owner: "a".repeat(40), name: "docs" },
+      { owner: "acme", name: ".." },
+      { owner: "acme", name: "a/b" },
+      { owner: "acme", name: "" },
+      { owner: "acme", name: "a".repeat(101) },
+    ]) {
+      expect(id.fromParts(repository)).toEqual(Option.none());
+      expect(createdIn.readId({ repository })).toEqual(Option.none());
+    }
+  });
+
+  test("a site is created, and sites are listed, at the place that was checked", () => {
+    expect(createdIn.id).toBe(id);
+    expect(createdIn.write({ repository: { owner: "other", name: "other" } }, docs)).toEqual({ repository: { owner: "Acme", name: "docs" } });
+    const place = listedIn === "everything" ? expect.unreachable("sites are listed under an owner") : listedIn;
+    for (const owner of ["", "*", "acme/docs", "..", "-acme", "ac me"]) expect(place.readId({ owner })).toEqual(Option.none());
+  });
+
+  test("a deploy job's publish permission reads and publishes a site, and administers none", () => {
+    expect(site.permissions).toEqual(["publish", "administer"]);
+    expect(site.requires).toEqual({ create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" });
+    const operations: Readonly<Record<string, OperationDefinition>> = site.operations;
+    expect(Object.entries(operations).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }))).toEqual([
+      { name: "publish", requires: "publish", authorizeOn: "resource", idArguments: [] },
+      { name: "publication", requires: "publish", authorizeOn: "resource", idArguments: [] },
+    ]);
+  });
 });
