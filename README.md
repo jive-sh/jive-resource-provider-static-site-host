@@ -16,11 +16,39 @@ connector belong to [jive-abstract-connector](https://github.com/jive-sh/jive-ab
 
 | Type | Label | Module | Is | Permissions | Setup |
 | --- | --- | --- | --- | --- | --- |
-| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `publish` (get, `publish`, `publication`), `administer` (create, list, update, remove, `setup`) | Required `repository` (`git-host.repository`); optional `domain` (`string \| null`) |
+| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `publish` (get, `publishedFiles`, `stageFiles`, `publish`, `publication`), `administer` (create, list, update, remove, `setup`) | Required `repository` (`git-host.repository`); optional `domain` (`string \| null`) |
 
-A site belongs to its repository, so its id is `<owner>/<name>`. `publish` takes the gzipped tar a deploy job built,
-at `archiveUrl`, and the connector writes it to the host, so a job never holds a credential that writes to the host.
-`publication` says whether a published revision is being served yet.
+A site belongs to its repository, so its id is `<owner>/<name>`. A deploy job publishes the files it built through
+the connector, which writes them to the host, so a job never holds a credential that writes to the host. Each file is
+named by its path from the site's root and its git blob SHA-1: the SHA-1 of `blob <byte length>\0` followed by its
+bytes, as 40 lowercase hex digits.
+
+| Operation | Takes | Answers |
+| --- | --- | --- |
+| `publishedFiles` | nothing but the site's `id` | `{ status: "found", headSha, files: [{ path, sha }] }`: the revision the site serves now (`null` before the first publish) and its files; or `missing` |
+| `stageFiles` | `files: [{ path, contentBase64 }]` | `{ status: "staged", files: [{ path, sha }] }` once the host has each file's contents; or `missing` |
+| `publish` | `files: [{ path, sha }]`, `message`, optional `expectedHeadSha` (`string \| null`) | `{ status: "published", revision }`; or `missing` |
+| `publication` | `revision` | `building`, `served`, `failed` with a `reason`, or `missing` |
+
+A deploy job reads `publishedFiles`, stages only the files whose blob the site doesn't serve already, then publishes
+the whole manifest: every file the site is to serve, and nothing else. `publish` refuses a manifest naming a blob the
+host doesn't have. Passed `expectedHeadSha`, the head `publishedFiles` answered (`null` when it answered `null`), it
+publishes only while the site still serves that revision, so two deploys never overwrite each other. A manifest never
+changes the site's domain: changing it takes `administer`, through `update` or `setup`.
+
+`siteFileLimits` holds what the connectors enforce and a deploy job keeps under. Convex carries every call's arguments
+(at most 16 MiB, and 5 MiB in a Node.js action) with at most 8,192 elements per array
+([Convex's limits](https://docs.convex.dev/production/state/limits)):
+
+| Limit | Value | Why |
+| --- | --- | --- |
+| `mostFiles` | 5,000 | Files in a site: the elements of a `publish` manifest or a `publishedFiles` answer |
+| `mostStagedBytes` | 2 MiB | File content in one `stageFiles` call, counted before base64 (about 2.7 MiB after it). A larger file can't be published |
+| `mostStagedFiles` | 100 | Files in one `stageFiles` call, which bounds the writes to the host one call makes |
+| `longestPath` | 1,024 | UTF-16 code units in a file's path |
+
+Versions before 0.3.0 published a gzipped tar from `archiveUrl` instead. Nothing stored that archive for a deploy job,
+so `publish` now takes the manifest instead.
 
 ### Cross-resource `site.setup`
 

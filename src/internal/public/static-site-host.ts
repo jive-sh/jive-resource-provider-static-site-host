@@ -33,6 +33,28 @@ const siteResource = v.object({
   revision: v.union(v.string(), v.null()),
 });
 
+/** One file of a site: its path from the site's root, and the git blob SHA-1 of its bytes (40 lowercase hex digits). */
+const siteFile = v.object({ path: v.string(), sha: v.string() });
+
+/**
+ * What every static site host connector holds a site's files to, and what a deploy job keeps under. A site's files go
+ * to the host through the organization's Convex functions, whose arguments Convex limits to 16 MiB (5 MiB for a Node.js
+ * action) and to 8,192 elements per array (https://docs.convex.dev/production/state/limits).
+ */
+export const siteFileLimits = {
+  /** The most files a site may have, which a `publish` manifest and a `publishedFiles` answer list. */
+  mostFiles: 5000,
+  /**
+   * The most bytes of file content one `stageFiles` call carries, counted before base64. Its base64, about 2.7 MiB,
+   * stays far under every Convex argument limit, so a file larger than this can't be published.
+   */
+  mostStagedBytes: 2 * 1024 * 1024,
+  /** The most files one `stageFiles` call carries, which bounds how many writes to the host one call makes. */
+  mostStagedFiles: 100,
+  /** The longest path a file may have, in UTF-16 code units. */
+  longestPath: 1024,
+} as const;
+
 /**
  * A static site host: the sites it serves. The connector writes the files a deploy job built, so a job never holds a
  * credential that writes to the host. A site is its repository's, so its id is "owner/name".
@@ -77,10 +99,35 @@ export const staticSiteHost = defineResourceProvider({
         returns: ensuredOf(siteResource),
       },
       operations: {
-        /** Publishes the built site in the gzipped tar at `archiveUrl`, its root the site's root. */
+        /**
+         * The files the site serves now: the head of what publishing writes (null before the first publish) and each
+         * file's blob, so a deploy job stages only the files that differ.
+         */
+        publishedFiles: {
+          ...OPERATION_DEFAULTS,
+          args: {},
+          returns: v.union(v.object({ status: v.literal("found"), headSha: v.union(v.string(), v.null()), files: v.array(siteFile) }), missing),
+          requires: "publish",
+        },
+        /**
+         * Gives the host files' contents ahead of `publish`, within `siteFileLimits`, and answers each file's blob. A
+         * staged file is served only once a `publish` manifest names it.
+         */
+        stageFiles: {
+          ...OPERATION_DEFAULTS,
+          args: { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) },
+          returns: v.union(v.object({ status: v.literal("staged"), files: v.array(siteFile) }), missing),
+          requires: "publish",
+        },
+        /**
+         * Makes the site serve exactly `files`, each a blob the host has (staged, or already published), in one
+         * revision on top of the current one. With `expectedHeadSha`, only while the head is still that (null: while
+         * nothing is published), so a deploy that read `publishedFiles` never overwrites one that published meanwhile.
+         * It never changes the site's domain, which takes `administer`.
+         */
         publish: {
           ...OPERATION_DEFAULTS,
-          args: { archiveUrl: v.string(), message: v.string() },
+          args: { files: v.array(siteFile), message: v.string(), expectedHeadSha: v.optional(v.union(v.string(), v.null())) },
           returns: v.union(v.object({ status: v.literal("published"), revision: v.string() }), missing),
           requires: "publish",
         },

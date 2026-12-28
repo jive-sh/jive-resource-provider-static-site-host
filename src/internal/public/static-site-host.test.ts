@@ -7,6 +7,8 @@ import {
   ensuredOf,
   extractResourceProviderManifest,
   isSafeId,
+  missing,
+  refused,
   ResourceProviderManifestSchema,
   serializePropertyValidators,
   serializeSetup,
@@ -17,7 +19,7 @@ import {
   type ResourceRefOf,
 } from "jive-abstract-resource-provider";
 import * as providerModule from "../../index";
-import { staticSiteHost, type StaticSiteHostComponentApi } from "./static-site-host";
+import { siteFileLimits, staticSiteHost, type StaticSiteHostComponentApi } from "./static-site-host";
 
 const { site } = staticSiteHost.resourceTypes;
 const { id, createdIn, listedIn, idAfterChanges } = site;
@@ -199,7 +201,7 @@ test("extractResourceProviderManifest, validateResourceProvider, and manifest sc
   expect(siteManifest.module).toBe("sites");
   expect(siteManifest.idParts).toEqual(Option.some(["owner", "name"]));
   expect(siteManifest.permissions).toEqual(["publish", "administer"]);
-  expect(siteManifest.operations.map((op) => op.name)).toEqual(["publish", "publication"]);
+  expect(siteManifest.operations.map((op) => op.name)).toEqual(["publishedFiles", "stageFiles", "publish", "publication"]);
   expect(Option.isSome(siteManifest.setup)).toBe(true);
   if (Option.isSome(site.setup)) {
     const expectedSetup = serializeSetup(site.setup.value, "site.setup");
@@ -266,8 +268,71 @@ describe("what a grant on a site is checked against", () => {
     expect(site.requires).toEqual({ create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" });
     const operations: Readonly<Record<string, OperationDefinition>> = site.operations;
     expect(Object.entries(operations).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }))).toEqual([
+      { name: "publishedFiles", requires: "publish", authorizeOn: "resource", idArguments: [] },
+      { name: "stageFiles", requires: "publish", authorizeOn: "resource", idArguments: [] },
       { name: "publish", requires: "publish", authorizeOn: "resource", idArguments: [] },
       { name: "publication", requires: "publish", authorizeOn: "resource", idArguments: [] },
     ]);
+  });
+});
+
+type Sites = StaticSiteHostComponentApi["sites"];
+type CallArgs = "connection" | "caller" | "id";
+type Refusal = Infer<typeof refused>;
+
+const expectedFile = v.object({ path: v.string(), sha: v.string() });
+const expectedArgs = {
+  publishedFiles: {},
+  stageFiles: { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) },
+  publish: { files: v.array(expectedFile), message: v.string(), expectedHeadSha: v.optional(v.union(v.string(), v.null())) },
+};
+const expectedReturns = {
+  publishedFiles: v.union(v.object({ status: v.literal("found"), headSha: v.union(v.string(), v.null()), files: v.array(expectedFile) }), missing),
+  stageFiles: v.union(v.object({ status: v.literal("staged"), files: v.array(expectedFile) }), missing),
+  publish: v.union(v.object({ status: v.literal("published"), revision: v.string() }), missing),
+};
+
+type PublishingTypeChecks = [
+  Assert<Equal<keyof FunctionArgs<Sites["publishedFiles"]>, CallArgs>>,
+  Assert<Equal<FunctionReturnType<Sites["publishedFiles"]>, Infer<typeof expectedReturns.publishedFiles> | Refusal>>,
+  Assert<Equal<keyof FunctionArgs<Sites["stageFiles"]>, CallArgs | "files">>,
+  Assert<Equal<FunctionArgs<Sites["stageFiles"]>["files"], Infer<typeof expectedArgs.stageFiles.files>>>,
+  Assert<Equal<FunctionReturnType<Sites["stageFiles"]>, Infer<typeof expectedReturns.stageFiles> | Refusal>>,
+  Assert<Equal<keyof FunctionArgs<Sites["publish"]>, CallArgs | "files" | "message" | "expectedHeadSha">>,
+  Assert<Equal<FunctionArgs<Sites["publish"]>["files"], Infer<typeof expectedArgs.publish.files>>>,
+  Assert<Equal<IsAssignable<Record<string, never>, Pick<FunctionArgs<Sites["publish"]>, "expectedHeadSha">>, true>>,
+  Assert<Equal<FunctionArgs<Sites["publish"]>["expectedHeadSha"], Infer<typeof expectedArgs.publish.expectedHeadSha>>>,
+  Assert<Equal<FunctionReturnType<Sites["publish"]>, Infer<typeof expectedReturns.publish> | Refusal>>,
+];
+
+describe("publishing a site's files", () => {
+  test("types each publishing function's arguments and answers", () => {
+    const typeChecks: PublishingTypeChecks = [true, true, true, true, true, true, true, true, true, true];
+    expect(typeChecks.every(Boolean)).toBe(true);
+  });
+
+  test.each([{ operation: "publishedFiles" as const }, { operation: "stageFiles" as const }, { operation: "publish" as const }])(
+    "$operation takes and answers what the contract says, and never an archive address",
+    ({ operation }) => {
+      const declared = site.operations[operation];
+      expect(serializePropertyValidators(declared.args, `${operation}.args`)).toEqual(
+        serializePropertyValidators(expectedArgs[operation], `${operation}.args`),
+      );
+      expect(serializeValidator(declared.returns, `${operation}.returns`)).toEqual(serializeValidator(expectedReturns[operation], `${operation}.returns`));
+      expect(Object.keys(declared.args)).not.toContain("archiveUrl");
+    },
+  );
+
+  test("keeps a site's files and each staging call within what Convex carries", () => {
+    // https://docs.convex.dev/production/state/limits: 8,192 elements per array; 16 MiB of arguments, 5 MiB in a Node.js action.
+    const CONVEX_ARRAY_ELEMENTS = 8192;
+    const NODE_ACTION_ARGUMENT_BYTES = 5 * 1024 * 1024;
+    expect(siteFileLimits.mostFiles).toBeLessThan(CONVEX_ARRAY_ELEMENTS);
+    expect(siteFileLimits.mostStagedFiles).toBeLessThan(CONVEX_ARRAY_ELEMENTS);
+    const base64Bytes = Math.ceil(siteFileLimits.mostStagedBytes / 3) * 4;
+    // Each path at its longest, every character three bytes of UTF-8.
+    const pathsBytes = siteFileLimits.mostStagedFiles * siteFileLimits.longestPath * 3;
+    expect(base64Bytes + pathsBytes).toBeLessThan(NODE_ACTION_ARGUMENT_BYTES);
+    expect(providerModule.siteFileLimits).toBe(siteFileLimits);
   });
 });
