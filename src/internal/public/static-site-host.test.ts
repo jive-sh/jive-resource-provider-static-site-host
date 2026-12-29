@@ -132,6 +132,7 @@ describe("static-site-host site.setup", () => {
                 values: { optional: false, fieldType: { type: "string" } },
               },
             },
+            immutableId: { optional: true, fieldType: { type: "string" } },
           },
         },
       },
