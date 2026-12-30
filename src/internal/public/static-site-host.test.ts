@@ -201,8 +201,16 @@ test("extractResourceProviderManifest, validateResourceProvider, and manifest sc
 
   expect(siteManifest.module).toBe("sites");
   expect(siteManifest.idParts).toEqual(Option.some(["owner", "name"]));
-  expect(siteManifest.permissions).toEqual(["publish", "administer"]);
-  expect(siteManifest.operations.map((op) => op.name)).toEqual(["publishedFiles", "stageFiles", "publish", "publication"]);
+  expect(siteManifest.permissions).toEqual(["preview", "publish", "administer"]);
+  expect(siteManifest.operations.map((op) => op.name)).toEqual([
+    "publishedFiles",
+    "stageFiles",
+    "publish",
+    "publication",
+    "stagePreviewFiles",
+    "publishPreview",
+    "previewPublication",
+  ]);
   expect(Option.isSome(siteManifest.setup)).toBe(true);
   if (Option.isSome(site.setup)) {
     const expectedSetup = serializeSetup(site.setup.value, "site.setup");
@@ -264,8 +272,8 @@ describe("what a grant on a site is checked against", () => {
     for (const owner of ["", "*", "acme/docs", "..", "-acme", "ac me"]) expect(place.readId({ owner })).toEqual(Option.none());
   });
 
-  test("a deploy job's publish permission reads and publishes a site, and administers none", () => {
-    expect(site.permissions).toEqual(["publish", "administer"]);
+  test("a preview job's preview permission only stages, publishes, and polls isolated previews; publish handles production; administer handles lifecycle", () => {
+    expect(site.permissions).toEqual(["preview", "publish", "administer"]);
     expect(site.requires).toEqual({ create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" });
     const operations: Readonly<Record<string, OperationDefinition>> = site.operations;
     expect(Object.entries(operations).map(([name, { requires, authorizeOn, idArguments }]) => ({ name, requires, authorizeOn, idArguments }))).toEqual([
@@ -273,6 +281,9 @@ describe("what a grant on a site is checked against", () => {
       { name: "stageFiles", requires: "publish", authorizeOn: "resource", idArguments: [] },
       { name: "publish", requires: "publish", authorizeOn: "resource", idArguments: [] },
       { name: "publication", requires: "publish", authorizeOn: "resource", idArguments: [] },
+      { name: "stagePreviewFiles", requires: "preview", authorizeOn: "resource", idArguments: [] },
+      { name: "publishPreview", requires: "preview", authorizeOn: "resource", idArguments: [] },
+      { name: "previewPublication", requires: "preview", authorizeOn: "resource", idArguments: [] },
     ]);
   });
 });
@@ -282,15 +293,29 @@ type CallArgs = "connection" | "caller" | "id";
 type Refusal = Infer<typeof refused>;
 
 const expectedFile = v.object({ path: v.string(), sha: v.string() });
+const expectedPublicationReturn = v.union(
+  v.object({ status: v.literal("building") }),
+  v.object({ status: v.literal("served") }),
+  v.object({ status: v.literal("failed"), reason: v.string() }),
+  missing,
+);
 const expectedArgs = {
   publishedFiles: {},
   stageFiles: { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) },
   publish: { files: v.array(expectedFile), message: v.string(), expectedHeadSha: v.optional(v.union(v.string(), v.null())) },
+  publication: { revision: v.string() },
+  stagePreviewFiles: { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) },
+  publishPreview: { branch: v.string(), files: v.array(expectedFile), message: v.string() },
+  previewPublication: { revision: v.string() },
 };
 const expectedReturns = {
   publishedFiles: v.union(v.object({ status: v.literal("found"), headSha: v.union(v.string(), v.null()), files: v.array(expectedFile) }), missing),
   stageFiles: v.union(v.object({ status: v.literal("staged"), files: v.array(expectedFile) }), missing),
   publish: v.union(v.object({ status: v.literal("published"), revision: v.string() }), missing),
+  publication: expectedPublicationReturn,
+  stagePreviewFiles: v.union(v.object({ status: v.literal("staged"), files: v.array(expectedFile) }), missing),
+  publishPreview: v.union(v.object({ status: v.literal("published"), revision: v.string(), url: v.string() }), missing),
+  previewPublication: expectedPublicationReturn,
 };
 
 type PublishingTypeChecks = [
@@ -304,25 +329,59 @@ type PublishingTypeChecks = [
   Assert<Equal<IsAssignable<Record<string, never>, Pick<FunctionArgs<Sites["publish"]>, "expectedHeadSha">>, true>>,
   Assert<Equal<FunctionArgs<Sites["publish"]>["expectedHeadSha"], Infer<typeof expectedArgs.publish.expectedHeadSha>>>,
   Assert<Equal<FunctionReturnType<Sites["publish"]>, Infer<typeof expectedReturns.publish> | Refusal>>,
+  Assert<Equal<keyof FunctionArgs<Sites["stagePreviewFiles"]>, CallArgs | "files">>,
+  Assert<Equal<FunctionArgs<Sites["stagePreviewFiles"]>["files"], Infer<typeof expectedArgs.stagePreviewFiles.files>>>,
+  Assert<Equal<FunctionReturnType<Sites["stagePreviewFiles"]>, Infer<typeof expectedReturns.stagePreviewFiles> | Refusal>>,
+  Assert<Equal<keyof FunctionArgs<Sites["publishPreview"]>, CallArgs | "branch" | "files" | "message">>,
+  Assert<Equal<FunctionArgs<Sites["publishPreview"]>["branch"], string>>,
+  Assert<Equal<FunctionArgs<Sites["publishPreview"]>["files"], Infer<typeof expectedArgs.publishPreview.files>>>,
+  Assert<Equal<FunctionArgs<Sites["publishPreview"]>["message"], string>>,
+  Assert<Equal<FunctionReturnType<Sites["publishPreview"]>, Infer<typeof expectedReturns.publishPreview> | Refusal>>,
+  Assert<Equal<keyof FunctionArgs<Sites["previewPublication"]>, CallArgs | "revision">>,
+  Assert<Equal<FunctionReturnType<Sites["previewPublication"]>, Infer<typeof expectedReturns.previewPublication> | Refusal>>,
 ];
 
 describe("publishing a site's files", () => {
-  test("types each publishing function's arguments and answers", () => {
-    const typeChecks: PublishingTypeChecks = [true, true, true, true, true, true, true, true, true, true];
+  test("types each publishing and preview function's arguments and answers", () => {
+    const typeChecks: PublishingTypeChecks = [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ];
     expect(typeChecks.every(Boolean)).toBe(true);
   });
 
-  test.each([{ operation: "publishedFiles" as const }, { operation: "stageFiles" as const }, { operation: "publish" as const }])(
-    "$operation takes and answers what the contract says, and never an archive address",
-    ({ operation }) => {
-      const declared = site.operations[operation];
-      expect(serializePropertyValidators(declared.args, `${operation}.args`)).toEqual(
-        serializePropertyValidators(expectedArgs[operation], `${operation}.args`),
-      );
-      expect(serializeValidator(declared.returns, `${operation}.returns`)).toEqual(serializeValidator(expectedReturns[operation], `${operation}.returns`));
-      expect(Object.keys(declared.args)).not.toContain("archiveUrl");
-    },
-  );
+  test.each([
+    { operation: "publishedFiles" as const },
+    { operation: "stageFiles" as const },
+    { operation: "publish" as const },
+    { operation: "publication" as const },
+    { operation: "stagePreviewFiles" as const },
+    { operation: "publishPreview" as const },
+    { operation: "previewPublication" as const },
+  ])("$operation takes and answers what the contract says, and never an archive address", ({ operation }) => {
+    const declared = site.operations[operation];
+    expect(serializePropertyValidators(declared.args, `${operation}.args`)).toEqual(serializePropertyValidators(expectedArgs[operation], `${operation}.args`));
+    expect(serializeValidator(declared.returns, `${operation}.returns`)).toEqual(serializeValidator(expectedReturns[operation], `${operation}.returns`));
+    expect(Object.keys(declared.args)).not.toContain("archiveUrl");
+  });
 
   test("keeps a site's files and each staging call within what Convex carries", () => {
     // https://docs.convex.dev/production/state/limits: 8,192 elements per array; 16 MiB of arguments, 5 MiB in a Node.js action.

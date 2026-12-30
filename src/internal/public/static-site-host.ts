@@ -36,6 +36,15 @@ const siteResource = v.object({
 /** One file of a site: its path from the site's root, and the git blob SHA-1 of its bytes (40 lowercase hex digits). */
 const siteFile = v.object({ path: v.string(), sha: v.string() });
 
+const stagedFilesArg = { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) };
+const stagedFilesReturn = v.union(v.object({ status: v.literal("staged"), files: v.array(siteFile) }), missing);
+const publicationStatus = v.union(
+  v.object({ status: v.literal("building") }),
+  v.object({ status: v.literal("served") }),
+  v.object({ status: v.literal("failed"), reason: v.string() }),
+  missing,
+);
+
 /**
  * What every static site host connector holds a site's files to, and what a deploy job keeps under. A site's files go
  * to the host through the organization's Convex functions, whose arguments Convex limits to 16 MiB (5 MiB for a Node.js
@@ -86,7 +95,7 @@ export const staticSiteHost = defineResourceProvider({
         write: (parent, { parts }) => ({ ...parent, owner: parts.owner }),
       },
       idAfterChanges: () => "unchanged",
-      permissions: ["publish", "administer"],
+      permissions: ["preview", "publish", "administer"],
       requires: { create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" },
       setup: {
         ...SETUP_DEFAULTS,
@@ -115,8 +124,8 @@ export const staticSiteHost = defineResourceProvider({
          */
         stageFiles: {
           ...OPERATION_DEFAULTS,
-          args: { files: v.array(v.object({ path: v.string(), contentBase64: v.string() })) },
-          returns: v.union(v.object({ status: v.literal("staged"), files: v.array(siteFile) }), missing),
+          args: stagedFilesArg,
+          returns: stagedFilesReturn,
           requires: "publish",
         },
         /**
@@ -135,13 +144,37 @@ export const staticSiteHost = defineResourceProvider({
         publication: {
           ...OPERATION_DEFAULTS,
           args: { revision: v.string() },
-          returns: v.union(
-            v.object({ status: v.literal("building") }),
-            v.object({ status: v.literal("served") }),
-            v.object({ status: v.literal("failed"), reason: v.string() }),
-            missing,
-          ),
+          returns: publicationStatus,
           requires: "publish",
+        },
+        /**
+         * Gives the host files' contents ahead of `publishPreview`, within `siteFileLimits`, and answers each file's
+         * blob. Requires only `preview`, never `publish`, and never changes the production site.
+         */
+        stagePreviewFiles: {
+          ...OPERATION_DEFAULTS,
+          args: stagedFilesArg,
+          returns: stagedFilesReturn,
+          requires: "preview",
+        },
+        /**
+         * Publishes `files`, each a blob the host has, as an isolated preview deployment for `branch` and returns its
+         * revision and isolated preview origin URL. Requires only `preview` and never modifies the production site or
+         * its custom domain; hosts refuse any `branch` that targets production, and hosts without isolated previews
+         * refuse the call.
+         */
+        publishPreview: {
+          ...OPERATION_DEFAULTS,
+          args: { branch: v.string(), files: v.array(siteFile), message: v.string() },
+          returns: v.union(v.object({ status: v.literal("published"), revision: v.string(), url: v.string() }), missing),
+          requires: "preview",
+        },
+        /** Whether a published preview revision is being served yet. Requires only `preview`. */
+        previewPublication: {
+          ...OPERATION_DEFAULTS,
+          args: { revision: v.string() },
+          returns: publicationStatus,
+          requires: "preview",
         },
       },
     }),

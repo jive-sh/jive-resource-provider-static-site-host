@@ -16,25 +16,33 @@ connector belong to [jive-abstract-connector](https://github.com/jive-sh/jive-ab
 
 | Type | Label | Module | Is | Permissions | Setup |
 | --- | --- | --- | --- | --- | --- |
-| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `publish` (get, `publishedFiles`, `stageFiles`, `publish`, `publication`), `administer` (create, list, update, remove, `setup`) | Required `repository` (`git-host.repository`); optional `domain` (`string \| null`) |
+| `site` | Sites | `sites` | A static site the host serves from a repository's built files | `preview` (`stagePreviewFiles`, `publishPreview`, `previewPublication`), `publish` (get, `publishedFiles`, `stageFiles`, `publish`, `publication`), `administer` (create, list, update, remove, `setup`) | Required `repository` (`git-host.repository`); optional `domain` (`string \| null`) |
 
 A site belongs to its repository, so its id is `<owner>/<name>`. A deploy job publishes the files it built through
 the connector, which writes them to the host, so a job never holds a credential that writes to the host. Each file is
 named by its path from the site's root and its git blob SHA-1: the SHA-1 of `blob <byte length>\0` followed by its
 bytes, as 40 lowercase hex digits.
 
-| Operation | Takes | Answers |
-| --- | --- | --- |
-| `publishedFiles` | nothing but the site's `id` | `{ status: "found", headSha, files: [{ path, sha }] }`: the revision the site serves now (`null` before the first publish) and its files; or `missing` |
-| `stageFiles` | `files: [{ path, contentBase64 }]` | `{ status: "staged", files: [{ path, sha }] }` once the host has each file's contents; or `missing` |
-| `publish` | `files: [{ path, sha }]`, `message`, optional `expectedHeadSha` (`string \| null`) | `{ status: "published", revision }`; or `missing` |
-| `publication` | `revision` | `building`, `served`, `failed` with a `reason`, or `missing` |
+| Operation | Permission | Takes | Answers |
+| --- | --- | --- | --- |
+| `publishedFiles` | `publish` | nothing but the site's `id` | `{ status: "found", headSha, files: [{ path, sha }] }`: the revision the site serves now (`null` before the first publish) and its files; or `missing` |
+| `stageFiles` | `publish` | `files: [{ path, contentBase64 }]` | `{ status: "staged", files: [{ path, sha }] }` once the host has each file's contents; or `missing` |
+| `publish` | `publish` | `files: [{ path, sha }]`, `message`, optional `expectedHeadSha` (`string \| null`) | `{ status: "published", revision }`; or `missing` |
+| `publication` | `publish` | `revision` | `building`, `served`, `failed` with a `reason`, or `missing` |
+| `stagePreviewFiles` | `preview` | `files: [{ path, contentBase64 }]` | `{ status: "staged", files: [{ path, sha }] }` once the host has each file's contents for a preview; or `missing` |
+| `publishPreview` | `preview` | `branch`, `files: [{ path, sha }]`, `message` | `{ status: "published", revision, url }` where `url` is the host's isolated preview origin (e.g. `https://<hash>.<project>.pages.dev`); or `missing` |
+| `previewPublication` | `preview` | `revision` | `building`, `served`, `failed` with a `reason`, or `missing` |
 
 A deploy job reads `publishedFiles`, stages only the files whose blob the site doesn't serve already, then publishes
 the whole manifest: every file the site is to serve, and nothing else. `publish` refuses a manifest naming a blob the
 host doesn't have. Passed `expectedHeadSha`, the head `publishedFiles` answered (`null` when it answered `null`), it
 publishes only while the site still serves that revision, so two deploys never overwrite each other. A manifest never
 changes the site's domain: changing it takes `administer`, through `update` or `setup`.
+
+A pull-request preview job holds only the `preview` permission — never `publish` or `administer` — so it can stage files
+with `stagePreviewFiles`, publish an isolated preview deployment on a non-production `branch` with `publishPreview`, and
+poll `previewPublication`, without ever being able to overwrite the production site or change its domain. Hosts that do
+not support isolated preview deployments (such as GitHub Pages) refuse the preview operations.
 
 `siteFileLimits` holds what the connectors enforce and a deploy job keeps under. Convex carries every call's arguments
 (at most 16 MiB, and 5 MiB in a Node.js action) with at most 8,192 elements per array

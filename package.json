@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-resource-provider-static-site-host",
   "description": "The Jive resource provider for static site hosts: the sites they serve. It declares each resource type with its validators, permissions and functions, and jive-connector-<system> packages implement it.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "jive:cicd:build:plan": "jive-resource-provider cicd build-plan",
