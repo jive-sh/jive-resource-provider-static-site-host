@@ -202,6 +202,7 @@ test("extractResourceProviderManifest, validateResourceProvider, and manifest sc
   expect(siteManifest.module).toBe("sites");
   expect(siteManifest.idParts).toEqual(Option.some(["owner", "name"]));
   expect(siteManifest.permissions).toEqual(["preview", "publish", "administer"]);
+  expect(siteManifest.permissionCapabilities).toEqual(Option.some(site.permissionCapabilities));
   expect(siteManifest.operations.map((op) => op.name)).toEqual([
     "publishedFiles",
     "stageFiles",
@@ -227,6 +228,8 @@ test("extractResourceProviderManifest, validateResourceProvider, and manifest sc
   const encodedSite = maybeEncodedSite.value;
 
   expect(Option.fromUndefinedOr(encodedSite.idParts)).toEqual(Option.some(["owner", "name"]));
+  expect("permissionCapabilities" in encodedSite).toBe(true);
+  expect(Option.fromUndefinedOr(encodedSite.permissionCapabilities)).toEqual(Option.some(site.permissionCapabilities));
   const maybeEncodedSetup = Option.fromUndefinedOr(encodedSite.setup);
   expect(Option.isSome(maybeEncodedSetup)).toBe(true);
   if (Option.isSome(maybeEncodedSetup)) {
@@ -285,6 +288,18 @@ describe("what a grant on a site is checked against", () => {
       { name: "publishPreview", requires: "preview", authorizeOn: "resource", idArguments: [] },
       { name: "previewPublication", requires: "preview", authorizeOn: "resource", idArguments: [] },
     ]);
+  });
+
+  test("every resource type declares non-empty permissionCapabilities covering all of its permissions", () => {
+    for (const resourceType of Object.values(staticSiteHost.resourceTypes)) {
+      const capabilities: Readonly<Record<string, ReadonlyArray<string>>> = resourceType.permissionCapabilities;
+      const entries = Object.entries(capabilities);
+      expect(entries.map(([permission]) => permission)).toEqual([...resourceType.permissions]);
+      for (const [, bullets] of entries) {
+        expect(bullets.length).toBeGreaterThan(0);
+        for (const bullet of bullets) expect(bullet.trim().length).toBeGreaterThan(0);
+      }
+    }
   });
 });
 

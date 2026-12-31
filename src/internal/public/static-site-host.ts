@@ -96,6 +96,18 @@ export const staticSiteHost = defineResourceProvider({
       },
       idAfterChanges: () => "unchanged",
       permissions: ["preview", "publish", "administer"],
+      permissionCapabilities: {
+        preview: [
+          "Stage files and publish isolated branch preview deployments without modifying production",
+          "Check preview deployment build and serving status",
+        ],
+        publish: [
+          "Read site details and the list of currently published files",
+          "Stage built files and publish new production revisions without changing the custom domain",
+          "Check production publication build and serving status",
+        ],
+        administer: ["Create, list, and delete static sites", "Set up sites linked to a repository", "Bind, update, or clear a site's custom domain"],
+      },
       requires: { create: "administer", get: "publish", list: "administer", update: "administer", remove: "administer" },
       setup: {
         ...SETUP_DEFAULTS,
